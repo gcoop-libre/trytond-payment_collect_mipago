@@ -1,176 +1,101 @@
 # This file is part of the payment_collect_mipago module for Tryton.
 # The COPYRIGHT file at the top level of this repository contains
 # the full copyright notices and license terms.
-import io
-import csv
-import logging
-from decimal import Decimal, ROUND_HALF_EVEN
+from decimal import Decimal
 
+from trytond.modules.company.model import CompanyValueMixin
+from trytond.model import Workflow, fields, ModelSQL, ModelView
 from trytond.pool import PoolMeta, Pool
 from trytond.transaction import Transaction
-from trytond.bus import notify
-
-logger = logging.getLogger(__name__)
 
 
-class Collect(metaclass=PoolMeta):
-    __name__ = 'payment.collect'
+class CollectTransaction(metaclass=PoolMeta):
+    __name__ = 'payment.collect.transaction'
 
     @classmethod
-    def _create_invoices(cls, collects):
-
-        def round(amount, rounding=ROUND_HALF_EVEN):
-            'Round the amount depending of the price_digits'
-            digits = Decimal('0.0001')
-            return (amount / digits).quantize(Decimal('1.'),
-                    rounding=rounding) * digits
-
-        super()._create_invoices(collects)
-
+    def pay_invoice(cls, transaction):
+        '''
+        Adds a payment of amount to an invoice using the
+        payment_method, date and description.
+        '''
         pool = Pool()
-        AccountConfig = pool.get('account.configuration')
-        Address = pool.get('party.address')
-        ContactMechanism = pool.get('party.contact_mechanism')
-        CollectTransaction = pool.get('payment.collect.transaction')
-        Company = pool.get('company.company')
+        Currency = pool.get('currency.currency')
         Configuration = pool.get('payment_collect.configuration')
-        Invoice = pool.get('account.invoice')
-        InvoiceLine = pool.get('account.invoice.line')
-        Party = pool.get('party.party')
-        PartyIdentifier = pool.get('party.identifier')
-        Tax = pool.get('account.tax')
-        Date = pool.get('ir.date')
+        MoveLine = pool.get('account.move.line')
 
+        AccountVoucher = pool.get('account.voucher')
+        LinePaymode = pool.get('account.voucher.line.paymode')
+
+        invoice = transaction.invoice
+        amount_to_pay = transaction.amount # amount from invoice! not amount from debit!
+        payment_method = transaction.payment_method
+        pay_date = transaction.pay_date
         config = Configuration(1)
-        payment_method = config.payment_method
-        if config.payment_method_mipago:
-            payment_method = config.payment_method_mipago
 
-        all_invoices = []
-        to_create = []
-        to_update = []
-        account_config = AccountConfig(1)
-        account_revenue = account_config.default_category_account_revenue
-        tax_iva_21, = Tax.search([
-                ('group.afip_kind', '=', 'gravado'),
-                ('iva_code', '=', '5'),
-                ('group.kind', 'in', ('sale', 'both')),
-                ])
-        today = Date.today()
-        if Transaction().context.get('company'):
-            company = Company(Transaction().context['company'])
-        notify('Creando comprobantes')
-        for collect in collects:
-            if (collect.create_invoices_button and
-                    collect.paymode_type == 'payment.paymode.mipago'):
-                # create parties
-                data = io.StringIO(collect.attachments[0].data.decode('utf8'))
-                reader = csv.DictReader(data, delimiter=',')
-                for row in reader:
-                    try:
-                        party, = Party.search([
-                                ('identifiers.type', '=', 'mipago'),
-                                ('identifiers.code', '=',
-                                    row.get('customer_email')),
-                                ])
-                    except ValueError:
-                        logger.info('customer_email %s do not exists' %
-                            row.get('customer_email'))
-                        party = Party(
-                            name=row.get('customer_name'),
-                            iva_condition='consumidor_final',
-                            identifiers=[
-                                PartyIdentifier(type='mipago',
-                                    code=row.get('customer_email'))
-                                ],
-                            contact_mechanisms=[
-                                ContactMechanism(type='email',
-                                    value=row.get('customer_email'),
-                                    invoice=True),
-                                ],
-                            addresses=[
-                                Address(invoice=True),
-                                ])
-                        party.save()
+        with Transaction().set_context(date=pay_date):
+            amount = Currency.compute(invoice.currency,
+                amount_to_pay, invoice.company.currency)
 
-                    found_invoices = Invoice.search([
-                        ('reference', '=', row.get('transaction_id')),
-                        ])
-                    if found_invoices:
-                        invoice, = found_invoices
-                        if invoice.state in ['posted', 'paid', 'cancelled']:
-                            continue
-                        to_update.append(invoice)
-                        total_amount = invoice.total_amount
-                    else:
-                        # create invoice
-                        invoice = Invoice()
-                        invoice.type = 'out'
-                        invoice.party = party
-                        invoice.on_change_type()
-                        invoice.on_change_party()
-                        invoice.company = company
-                        invoice.currency = company.currency
-                        invoice.state = 'draft'
-                        invoice.pos = collect.pos
-                        invoice.on_change_pos()
-                        invoice.invoice_type = collect.invoice_type
-                        invoice.reference = row.get('transaction_id')
-                        invoice.taxes = ()
-                        total_amount = Decimal(
-                            row.get('transaction_amount'))
-                        untaxed_unit_price = total_amount / Decimal('1.21')
-                        invoice_line = InvoiceLine(
-                            invoice_type='out',
-                            type='line',
-                            description='DONACION',
-                            account=account_revenue,
-                            quantity=1.0,
-                            unit_price=round(untaxed_unit_price),
-                            taxes=(tax_iva_21,),
-                            )
-                        taxes = [tax_iva_21]
-                        pattern = invoice_line._get_tax_rule_pattern()
-                        party = invoice.party
-                        if party.customer_tax_rule:
-                            tax_ids = party.customer_tax_rule.apply(None,
-                                pattern)
-                            if tax_ids:
-                                taxes.extend(tax_ids)
-                        invoice_line.taxes = taxes
-                        invoice.lines = [invoice_line]
-                        invoice.pyafipws_concept = '2'
-                        invoice.set_pyafipws_billing_dates()
-                        to_create.append(invoice)
+        with Transaction().set_context(date=pay_date):
+            amount = Currency.compute(invoice.currency,
+                amount_to_pay, invoice.company.currency)
+            #amount_invoice = Currency.compute(
+                #invoice.currency, amount_to_pay, invoice.currency)
 
-                    if (invoice.state != 'paid' and
-                            row.get('transaction_state') == 'Pagada'):
-                            collect_tr = CollectTransaction(
-                                collect_result='A',  # paid accepeted
-                                collect_message=row.get('transaction_state'),
-                                collect=collect,
-                                pay_date=today,
-                                pay_amount=total_amount,
-                                payment_method=payment_method,
-                                )
-                    elif (invoice.state != 'paid' and
-                            row.get('transaction_state') != 'Pagada'):
-                            collect_tr = CollectTransaction(
-                                collect_result='R',  # paid pending
-                                collect_message=row.get('transaction_state'),
-                                collect=collect,
-                                pay_date=today,
-                                pay_amount=total_amount,
-                                payment_method=payment_method,
-                                )
-                    if collect_tr and found_invoices:
-                        invoice.collect_transactions += (collect_tr,)
-                    elif collect_tr:
-                        invoice.collect_transactions = collect_tr,
-                    all_invoices.append(invoice)
-                Invoice.save(all_invoices)
-                Invoice.validate_invoice(all_invoices)
-                notify('Se crearon %s comprobantes' % len(all_invoices))
+        reconcile_lines, remainder = \
+            invoice.get_reconcile_lines_for_amount(amount, invoice.currency)
+
+        amount_second_currency = None
+        second_currency = None
+        if invoice.currency != invoice.company.currency:
+            amount_second_currency = amount_to_pay
+            second_currency = invoice.currency
+
+        #if amount_invoice > invoice.amount_to_pay:
+        #    lang = Lang.get()
+        #    raise PayInvoiceError(
+        #        gettext('account_invoice'
+        #            '.msg_invoice_pay_amount_greater_amount_to_pay',
+        #            invoice=invoice.rec_name,
+        #            amount_to_pay=lang.currency(
+        #                invoice.amount_to_pay, invoice.currency)))
+
+        pay_payment_method = None
+        if config.payment_method and payment_method is None:
+            pay_payment_method = config.payment_method
+        else:
+            pay_payment_method = payment_method
+
+        lines = []
+        if not invoice.company.currency.is_zero(amount):
+            lines = invoice.pay_invoice(amount,
+                pay_payment_method, pay_date,
+                invoice.number)
+
+        if remainder:
+            return
+        reconcile_lines += lines
+        if reconcile_lines:
+            MoveLine.reconcile(reconcile_lines)
+
+
+class CollectSendStart(metaclass=PoolMeta):
+    __name__ = 'payment.collect.send.start'
+
+    @property
+    def origin_name(self):
+        pool = Pool()
+        PayModeCabal = pool.get('payment.paymode.mipago')
+        name = super().origin_name
+        if isinstance(self.origin, PayModeMiPago):
+            name = self.origin.paymode.rec_name
+        return name
+
+    @classmethod
+    def _get_origin(cls):
+        models = super()._get_origin()
+        models.append('payment.paymode.mipago')
+        return models
 
 
 class CollectReturnStart(metaclass=PoolMeta):
@@ -179,7 +104,7 @@ class CollectReturnStart(metaclass=PoolMeta):
     @property
     def origin_name(self):
         pool = Pool()
-        PayModeMiPago = pool.get('payment.paymode.mipago')
+        PayModeCabal = pool.get('payment.paymode.mipago')
         name = super().origin_name
         if isinstance(self.origin, PayModeMiPago):
             name = self.origin.paymode.rec_name
@@ -194,5 +119,4 @@ class CollectReturnStart(metaclass=PoolMeta):
     @classmethod
     def _paymode_types(cls):
         types = super()._paymode_types()
-        types.append('payment.paymode.mipago')
         return types

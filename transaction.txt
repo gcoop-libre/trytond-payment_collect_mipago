@@ -1,0 +1,4 @@
+Cliente,Titulo,Descripción,Importe,"Fecha vencimiento","Importe 2do vencimiento","Fecha 2do vencimiento"
+{% for record in records %}\
+${record.party.mipago_identifier_used},${str(record.id)},${record.description},${format_decimal(record.amount_to_pay)},${format_date(record.payment_term_date or record.invoice_date)},,
+{% end %}\

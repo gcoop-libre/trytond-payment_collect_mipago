@@ -1,0 +1,4 @@
+"Correo Electrónico",Nombre,Identificador,CUIT,telefono
+{% for record in records %}\
+"${record.mipago_identifier_used}","${strip_accents(record.name)}",${record.code},${record.vat_number},${record.phone}
+{% end %}\

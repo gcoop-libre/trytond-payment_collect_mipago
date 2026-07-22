@@ -1,0 +1,4 @@
+Cliente,CBU
+{% for record in records %}\
+${record.mipago_identifier_used},${strip_accents(record.customer_paymode.cbu_number)}
+{% end %}\

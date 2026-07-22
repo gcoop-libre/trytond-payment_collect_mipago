@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<tryton>
+    <data>
+
+        <!-- MiPago Customers Report -->
+        <record model="ir.action.report" id="report_mipago_customers">
+            <field name="name">MiPago Customer Report</field>
+            <field name="model">party.party</field>
+            <field name="report_name">mipago.customer.report</field>
+            <field name="report">payment_collect_mipago/customers.txt</field>
+            <field name="template_extension">txt</field>
+            <field name="translatable" eval="False"/>
+        </record>
+
+        <!-- MiPago Customers Paymode Report -->
+        <record model="ir.action.report" id="report_mipago_customers_paymode">
+            <field name="name">MiPago Customer Paymode Report</field>
+            <field name="model">party.party</field>
+            <field name="report_name">mipago.customer_paymode.report</field>
+            <field name="report">payment_collect_mipago/customers_paymode.txt</field>
+            <field name="template_extension">txt</field>
+            <field name="translatable" eval="False"/>
+        </record>
+
+        <!-- MiPago Transaction Report -->
+        <record model="ir.action.report" id="report_mipago_transaction">
+            <field name="name">MiPago Transaction Report</field>
+            <field name="model">account.invoice</field>
+            <field name="report_name">mipago.transaction.report</field>
+            <field name="report">payment_collect_mipago/transaction.txt</field>
+            <field name="template_extension">txt</field>
+            <field name="translatable" eval="False"/>
+        </record>
+
+    </data>
+</tryton>
